@@ -30,6 +30,12 @@ static DARK: AtomicBool = AtomicBool::new(true);
 static MICA: AtomicBool = AtomicBool::new(false);
 static GDIPLUS: Mutex<usize> = Mutex::new(0);
 static SPIN: AtomicU32 = AtomicU32::new(0);
+static SPEECH: AtomicBool = AtomicBool::new(false);
+static TEXT_SCROLL: Mutex<f32> = Mutex::new(0.0);
+static COMBO_PROC: Mutex<isize> = Mutex::new(0);
+
+const OVERLAY_W: i32 = 520;
+const OVERLAY_H: i32 = 52;
 
 const IDC_SHORTCUT: i32 = 2001;
 const IDC_MODE: i32 = 2002;
@@ -98,11 +104,11 @@ fn theme() -> Theme {
             card: 0xFF2B2B2B,
             text: 0xFFF5F5F5,
             muted: 0xFFA6A6A6,
-            accent: 0xFF3DDCFF,
-            accent_text: 0xFF102028,
+            accent: 0xFF2AA8B8,
+            accent_text: 0xFFF7FCFD,
             border: 0xFF3D3D3D,
             input: 0xFF333333,
-            selected: 0xFF1E4A56,
+            selected: 0xFF1E454C,
             ok: 0xFF3DDC97,
             bad: 0xFFFF6B6B,
             track: 0xFF4A4A4A,
@@ -262,6 +268,7 @@ pub fn show_settings() {
         load_into_controls(panel);
         layout(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOW);
+        apply_chrome(hwnd);
         let _ = UpdateWindow(hwnd);
     }
 }
@@ -315,6 +322,13 @@ fn fill_history() {
 pub fn set_level(rms: f32) {
     let v = (rms.clamp(0.0, 1.0) * 1000.0) as u32;
     LEVEL.store(v, Ordering::SeqCst);
+    if rms > 0.018 {
+        SPEECH.store(true, Ordering::SeqCst);
+    }
+}
+
+pub fn note_speech() {
+    SPEECH.store(true, Ordering::SeqCst);
 }
 
 pub fn request_overlay(text: Option<&str>) {
@@ -350,8 +364,8 @@ pub fn show_overlay(text: &str) {
                 WS_POPUP,
                 0,
                 0,
-                360,
-                56,
+                OVERLAY_W,
+                OVERLAY_H,
                 HWND::default(),
                 HMENU::default(),
                 hinst,
@@ -382,6 +396,8 @@ pub fn hide_overlay() {
         }
     }
     LEVEL.store(0, Ordering::SeqCst);
+    SPEECH.store(false, Ordering::SeqCst);
+    *TEXT_SCROLL.lock().unwrap() = 0.0;
 }
 
 fn place_overlay(hwnd: HWND) {
@@ -393,8 +409,8 @@ fn place_overlay(hwnd: HWND) {
             Some(&mut area as *mut _ as *mut _),
             SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
         );
-        let w = 360;
-        let h = 56;
+        let w = OVERLAY_W;
+        let h = OVERLAY_H;
         let x = area.left + (area.right - area.left - w) / 2;
         let y = area.bottom - h - 28;
         let _ = SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
@@ -409,6 +425,12 @@ unsafe fn apply_chrome(hwnd: HWND) {
         &dark as *const i32 as *const _,
         4,
     );
+    // Windows 10 before 20H1 used attribute 19 for the same flag.
+    let _ = DwmSetWindowAttribute(hwnd, DWMWINDOWATTRIBUTE(19), &dark as *const i32 as *const _, 4);
+    let caption = if dark == 1 { 0x00202020u32 } else { 0x00F3F3F3u32 };
+    let caption_text = if dark == 1 { 0x00F5F5F5u32 } else { 0x001A1A1Au32 };
+    let _ = DwmSetWindowAttribute(hwnd, DWMWA_CAPTION_COLOR, &caption as *const u32 as *const _, 4);
+    let _ = DwmSetWindowAttribute(hwnd, DWMWA_TEXT_COLOR, &caption_text as *const u32 as *const _, 4);
     let corner = DWMWCP_ROUND;
     let _ = DwmSetWindowAttribute(
         hwnd,
@@ -479,9 +501,14 @@ unsafe fn build_controls(panel: HWND) {
     for id in TOGGLE_IDS {
         child(w!("BUTTON"), w!(""), BS_OWNERDRAW as u32, id, WINDOW_EX_STYLE::default());
     }
-    let edit = (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32 | WS_VSCROLL.0;
+    let edit = (ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN) as u32;
     child(w!("EDIT"), w!(""), edit, IDC_WORDS, WINDOW_EX_STYLE::default());
     child(w!("EDIT"), w!(""), edit, IDC_REPL, WINDOW_EX_STYLE::default());
+    for id in [IDC_MODE, IDC_MIC, IDC_LANG, IDC_PASTE, IDC_PACK] {
+        subclass_combo(GetDlgItem(panel, id).unwrap_or_default());
+    }
+    sync_edit_scroll(GetDlgItem(panel, IDC_WORDS).unwrap_or_default());
+    sync_edit_scroll(GetDlgItem(panel, IDC_REPL).unwrap_or_default());
     let list = (LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | WS_VSCROLL.0 as i32) as u32;
     child(w!("LISTBOX"), w!(""), list, IDC_HISTORY, WINDOW_EX_STYLE::default());
     child(w!("BUTTON"), w!("Download"), BS_OWNERDRAW as u32, IDC_DOWNLOAD, WINDOW_EX_STYLE::default());
@@ -672,6 +699,8 @@ unsafe fn layout(hwnd: HWND) {
     };
     let _ = SetScrollInfo(hwnd, SB_VERT, &mut si, true);
     *PAINT.lock().unwrap() = items;
+    sync_edit_scroll(GetDlgItem(panel, IDC_WORDS).unwrap_or_default());
+    sync_edit_scroll(GetDlgItem(panel, IDC_REPL).unwrap_or_default());
     let _ = InvalidateRect(panel, None, true);
     let _ = InvalidateRect(hwnd, None, true);
 }
@@ -1023,6 +1052,7 @@ unsafe extern "system" fn settings_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lp
         WM_SETTINGCHANGE => {
             DARK.store(system_dark(), Ordering::SeqCst);
             apply_chrome(hwnd);
+            apply_control_themes(panel_hwnd());
             layout(hwnd);
             LRESULT(0)
         }
@@ -1057,6 +1087,9 @@ unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpara
             if msg == WM_COMMAND {
                 let id = (wparam.0 & 0xffff) as i32;
                 let code = ((wparam.0 >> 16) & 0xffff) as u32;
+                if (id == IDC_WORDS || id == IDC_REPL) && code == EN_CHANGE {
+                    sync_edit_scroll(GetDlgItem(hwnd, id).unwrap_or_default());
+                }
                 handle_command(hwnd, id, code);
                 LRESULT(0)
             } else if msg == WM_MEASUREITEM {
@@ -1151,27 +1184,28 @@ unsafe fn draw_header_content(hdc: HDC, width: i32, t: Theme) {
     }
     let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     let _ = GdipSetTextRenderingHint(g, TextRenderingHintClearTypeGridFit);
-    let icon = native::load_icon_id(1, scale(32));
+    let header_h = scale(HEADER_H);
+    let icon_size = scale(32);
+    let icon_x = scale(18);
+    let icon_y = (header_h - icon_size) / 2;
+    let icon = native::load_icon_id(1, icon_size);
     let mut bmp = std::ptr::null_mut();
     if GdipCreateBitmapFromHICON(icon, &mut bmp).0 == 0 {
-        let _ = GdipDrawImageRectI(g, bmp as *mut GpImage, scale(18), scale(18), scale(32), scale(32));
+        let _ = GdipDrawImageRectI(g, bmp as *mut GpImage, icon_x, icon_y, icon_size, icon_size);
         let _ = GdipDisposeImage(bmp as *mut GpImage);
     }
-    draw_text(g, "TinyTalk", scale(60), scale(14), scale(220), scale(26), 18.0, true, t.text);
-    draw_text(
-        g,
-        "Offline dictation",
-        scale(60),
-        scale(38),
-        scale(220),
-        scale(20),
-        12.0,
-        false,
-        t.muted,
-    );
+    let text_x = icon_x + icon_size + scale(12);
+    let title_h = scale(22);
+    let sub_h = scale(16);
+    let block_h = title_h + sub_h;
+    let block_y = (header_h - block_h) / 2;
+    draw_text(g, "TinyTalk", text_x, block_y, scale(220), title_h, 18.0, true, t.text);
+    draw_text(g, "Offline dictation", text_x, block_y + title_h, scale(220), sub_h, 12.0, false, t.muted);
     let status = STATUS.lock().unwrap().clone();
     let pill_w = scale(168).min(width / 2);
+    let pill_h = scale(28);
     let pill_x = width - pill_w - scale(18);
+    let pill_y = (header_h - pill_h) / 2;
     let color = if status.to_ascii_lowercase().contains("fail") || status.to_ascii_lowercase().contains("not ") {
         t.bad
     } else if status.to_ascii_lowercase().contains("ready") || status == "Saved" || status == "Copied" {
@@ -1179,15 +1213,16 @@ unsafe fn draw_header_content(hdc: HDC, width: i32, t: Theme) {
     } else {
         t.accent
     };
-    fill_round(g, pill_x, scale(22), pill_w, scale(28), scale(14), with_alpha(color, 40));
-    fill_ellipse(g, pill_x + scale(10), scale(32), scale(8), scale(8), color);
-    draw_text(
+    fill_round(g, pill_x, pill_y, pill_w, pill_h, pill_h / 2, with_alpha(color, 40));
+    let dot = scale(8);
+    fill_ellipse(g, pill_x + scale(12), pill_y + (pill_h - dot) / 2, dot, dot, color);
+    draw_text_vcenter(
         g,
         &status,
-        pill_x + scale(24),
-        scale(24),
-        pill_w - scale(32),
-        scale(24),
+        pill_x + scale(26),
+        pill_y,
+        pill_w - scale(36),
+        pill_h,
         12.0,
         false,
         t.text,
@@ -1256,8 +1291,11 @@ unsafe fn draw_item(di: &DRAWITEMSTRUCT) {
 }
 
 unsafe fn draw_button(hdc: HDC, rc: RECT, id: i32, pressed: bool, t: Theme) {
-    let mem_ok = true;
-    let _ = mem_ok;
+    // Owner-draw buttons erase to white. Paint the card first so rounded edges
+    // blend into the card instead of leaving a white box or halo.
+    let card = CreateSolidBrush(rgb(t.card));
+    FillRect(hdc, &rc, card);
+    let _ = DeleteObject(card);
     let mut g = std::ptr::null_mut();
     if GdipCreateFromHDC(hdc, &mut g).0 != 0 {
         return;
@@ -1268,16 +1306,25 @@ unsafe fn draw_button(hdc: HDC, rc: RECT, id: i32, pressed: bool, t: Theme) {
     if toggle_index(id).is_some() {
         let on = toggle_get(id);
         let track = if on { t.accent } else { t.track };
-        fill_round(g, rc.left, rc.top + 2, w, h - 4, (h - 4) / 2, track);
-        let knob = h - 8;
-        let kx = if on { rc.right - knob - 4 } else { rc.left + 4 };
-        fill_ellipse(g, kx, rc.top + 4, knob, knob, 0xFFFFFFFF);
+        let track_h = (h - 6).max(12);
+        let track_y = rc.top + (h - track_h) / 2;
+        fill_round(g, rc.left, track_y, w, track_h, track_h / 2, track);
+        let knob = track_h - 4;
+        let ky = track_y + 2;
+        let kx = if on { rc.right - knob - 3 } else { rc.left + 3 };
+        fill_ellipse(g, kx, ky, knob, knob, 0xFFF4F4F4);
     } else if id == IDC_SHORTCUT {
+        let bg = CreateSolidBrush(rgb(t.card));
+        FillRect(hdc, &rc, bg);
+        let _ = DeleteObject(bg);
         fill_round(g, rc.left, rc.top, w, h, scale(8), t.input);
         stroke_round(g, rc.left, rc.top, w, h, scale(8), if *CAPTURE_NEXT.lock().unwrap() { t.accent } else { t.border });
         let text = SHORTCUT.lock().unwrap().clone();
         draw_keycaps(g, &text, rc, t);
     } else {
+        let bg = CreateSolidBrush(rgb(t.card));
+        FillRect(hdc, &rc, bg);
+        let _ = DeleteObject(bg);
         let primary = id == IDC_SAVE;
         let fill = if primary {
             if pressed { with_alpha(t.accent, 220) } else { t.accent }
@@ -1401,8 +1448,8 @@ unsafe fn draw_history(di: &DRAWITEMSTRUCT, t: Theme) {
 }
 
 unsafe fn paint_overlay(hwnd: HWND) {
-    let w = 360;
-    let h = 56;
+    let w = OVERLAY_W;
+    let h = OVERLAY_H;
     let screen = GetDC(HWND::default());
     let mem = CreateCompatibleDC(screen);
     let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
@@ -1431,20 +1478,28 @@ unsafe fn paint_overlay(hwnd: HWND) {
             let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             let _ = GdipSetTextRenderingHint(g, TextRenderingHintAntiAlias);
             let _ = GdipGraphicsClear(g, 0x00000000);
-            fill_round(g, 1, 1, w - 2, h - 2, 27, 0xF21C1C1C);
-            stroke_round(g, 1, 1, w - 2, h - 2, 27, 0xFF3DDCFF);
+            fill_round(g, 1, 1, w - 2, h - 2, 25, 0xF21C1C1C);
+            stroke_round(g, 1, 1, w - 2, h - 2, 25, 0xFF2AA8B8);
             let text = OVERLAY_TEXT.lock().unwrap().clone();
             let busy = text.to_ascii_lowercase().contains("transcrib");
             let failed = text.to_ascii_lowercase().contains("no microphone");
+            let listening = text.is_empty() || text.eq_ignore_ascii_case("listening");
+            let speaking = SPEECH.load(Ordering::SeqCst) || (!listening && !busy && !failed);
             if busy {
-                draw_spinner(g, 28, 28);
+                draw_spinner(g, 24, h / 2);
             } else if failed {
-                fill_ellipse(g, 18, 18, 20, 20, 0xFFFF6B6B);
+                fill_ellipse(g, 16, h / 2 - 8, 16, 16, 0xFFFF6B6B);
             } else {
-                draw_wave(g, 16, 28);
+                draw_wave(g, 14, h / 2);
             }
-            let label = if text.is_empty() { "Listening" } else { text.as_str() };
-            draw_text(g, label, 78, 16, w - 92, 26, 14.0, true, 0xFFF5F5F5);
+            let text_x = 46;
+            let text_w = w - text_x - 16;
+            if busy || failed || (listening && !speaking) {
+                let label = if text.is_empty() { "Listening" } else { text.as_str() };
+                draw_text_vcenter(g, label, text_x, 0, text_w, h, 14.0, true, 0xFFF5F5F5);
+            } else if !listening {
+                draw_live_text(g, &text, text_x, text_w, h);
+            }
             let _ = GdipDeleteGraphics(g);
         }
         // Copy GDI+ bitmap pixels into the DIB. Scan0 already points at the DIB, so the draw landed there.
@@ -1478,14 +1533,93 @@ unsafe fn paint_overlay(hwnd: HWND) {
 unsafe fn draw_wave(g: *mut GpGraphics, x: i32, cy: i32) {
     let level = LEVEL.load(Ordering::SeqCst) as f32 / 1000.0;
     let tick = SPIN.load(Ordering::SeqCst) as f32;
-    for i in 0..7 {
-        let phase = tick * 0.35 + i as f32 * 0.7;
+    for i in 0..4 {
+        let phase = tick * 0.35 + i as f32 * 0.8;
         let wobble = (phase.sin() * 0.5 + 0.5) * 0.65 + 0.35;
         let amp = (0.18 + level * 1.6).clamp(0.18, 1.0) * wobble;
-        let bh = (8.0 + amp * 22.0) as i32;
-        let bx = x + i * 7;
-        fill_round(g, bx, cy - bh / 2, 4, bh, 2, 0xFF3DDCFF);
+        let bh = (6.0 + amp * 16.0) as i32;
+        let bx = x + i * 6;
+        fill_round(g, bx, cy - bh / 2, 3, bh, 2, 0xFF2AA8B8);
     }
+}
+
+unsafe fn draw_live_text(g: *mut GpGraphics, text: &str, x: i32, view_w: i32, h: i32) {
+    let width = measure_text(g, text, 14.0, true) + 6.0;
+    let target = (width - view_w as f32).max(0.0);
+    let mut scroll = TEXT_SCROLL.lock().unwrap();
+    let delta = target - *scroll;
+    if delta.abs() < 0.4 {
+        *scroll = target;
+    } else if delta > 0.0 {
+        // Catch the newest words quickly, then ease the last pixels.
+        *scroll += delta * 0.55;
+    } else {
+        *scroll += delta * 0.35;
+    }
+    let offset = *scroll;
+    drop(scroll);
+    let _ = GdipSetClipRectI(g, x, 4, view_w, h - 8, CombineModeReplace);
+    draw_text_vcenter(g, text, x - offset as i32, 0, width as i32 + 8, h, 14.0, true, 0xFFF5F5F5);
+    let _ = GdipResetClip(g);
+    if offset > 1.0 {
+        let fade_w = 28;
+        let rect = RectF {
+            X: x as f32,
+            Y: 2.0,
+            Width: fade_w as f32,
+            Height: (h - 4) as f32,
+        };
+        let mut brush = std::ptr::null_mut();
+        if GdipCreateLineBrushFromRect(
+            &rect,
+            0xF21C1C1C,
+            0x001C1C1C,
+            LinearGradientModeHorizontal,
+            WrapModeTile,
+            &mut brush,
+        )
+        .0 == 0
+        {
+            let _ = GdipFillRectangle(g, brush as *mut GpBrush, rect.X, rect.Y, rect.Width, rect.Height);
+            let _ = GdipDeleteBrush(brush as *mut GpBrush);
+        }
+    }
+}
+
+unsafe fn measure_text(g: *mut GpGraphics, text: &str, size: f32, bold: bool) -> f32 {
+    let mut family = std::ptr::null_mut();
+    let name = wide("Segoe UI");
+    if GdipCreateFontFamilyFromName(PCWSTR(name.as_ptr()), std::ptr::null_mut(), &mut family).0 != 0 {
+        return text.len() as f32 * size * 0.55;
+    }
+    let mut font = std::ptr::null_mut();
+    let style = if bold { FontStyleBold.0 } else { FontStyleRegular.0 };
+    let mut width = text.len() as f32 * size * 0.55;
+    if GdipCreateFont(family, size, style, UnitPixel, &mut font).0 == 0 {
+        let layout = RectF {
+            X: 0.0,
+            Y: 0.0,
+            Width: 4000.0,
+            Height: 40.0,
+        };
+        let mut bounds = RectF::default();
+        let wide_text = wide(text);
+        let _ = GdipMeasureString(
+            g,
+            PCWSTR(wide_text.as_ptr()),
+            -1,
+            font,
+            &layout,
+            std::ptr::null(),
+            &mut bounds,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        );
+        width = bounds.Width;
+        let _ = GdipDeleteFont(font);
+    }
+    let _ = GdipDeleteFontFamily(family);
+    width
 }
 
 unsafe fn draw_spinner(g: *mut GpGraphics, cx: i32, cy: i32) {
@@ -1599,6 +1733,181 @@ unsafe fn draw_text(g: *mut GpGraphics, text: &str, x: i32, y: i32, w: i32, h: i
         let _ = GdipDeleteFont(font);
     }
     let _ = GdipDeleteFontFamily(family);
+}
+
+unsafe fn draw_text_vcenter(
+    g: *mut GpGraphics,
+    text: &str,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    size: f32,
+    bold: bool,
+    color: u32,
+) {
+    let mut family = std::ptr::null_mut();
+    let name = wide("Segoe UI");
+    if GdipCreateFontFamilyFromName(PCWSTR(name.as_ptr()), std::ptr::null_mut(), &mut family).0 != 0 {
+        return;
+    }
+    let mut font = std::ptr::null_mut();
+    let style = if bold { FontStyleBold.0 } else { FontStyleRegular.0 };
+    let px = size * DPI.load(Ordering::SeqCst).max(96) as f32 / 96.0;
+    if GdipCreateFont(family, px, style, UnitPixel, &mut font).0 == 0 {
+        let mut format = std::ptr::null_mut();
+        let _ = GdipCreateStringFormat(0, 0, &mut format);
+        let _ = GdipSetStringFormatLineAlign(format, StringAlignmentCenter);
+        let _ = GdipSetStringFormatTrimming(format, StringTrimmingEllipsisCharacter);
+        let mut brush = std::ptr::null_mut();
+        if GdipCreateSolidFill(color, &mut brush).0 == 0 {
+            let rect = RectF {
+                X: x as f32,
+                Y: y as f32,
+                Width: w as f32,
+                Height: h as f32,
+            };
+            let wide_text = wide(text);
+            let _ = GdipDrawString(g, PCWSTR(wide_text.as_ptr()), -1, font, &rect, format, brush as *const GpBrush);
+            let _ = GdipDeleteBrush(brush as *mut GpBrush);
+        }
+        let _ = GdipDeleteStringFormat(format);
+        let _ = GdipDeleteFont(font);
+    }
+    let _ = GdipDeleteFontFamily(family);
+}
+
+unsafe fn subclass_combo(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    let prev = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, combo_proc as *const () as isize);
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, prev);
+    let mut slot = COMBO_PROC.lock().unwrap();
+    if *slot == 0 {
+        *slot = prev;
+    }
+}
+
+unsafe extern "system" fn combo_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let prev = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    let call = || {
+        CallWindowProcW(
+            std::mem::transmute::<isize, WNDPROC>(prev),
+            hwnd,
+            msg,
+            wparam,
+            lparam,
+        )
+    };
+    match msg {
+        WM_PAINT => {
+            paint_combo(hwnd);
+            LRESULT(0)
+        }
+        WM_ERASEBKGND => LRESULT(1),
+        _ => call(),
+    }
+}
+
+unsafe fn paint_combo(hwnd: HWND) {
+    let mut ps = PAINTSTRUCT::default();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let t = theme();
+    let card = CreateSolidBrush(rgb(t.card));
+    FillRect(hdc, &rc, card);
+    let _ = DeleteObject(card);
+    let mut g = std::ptr::null_mut();
+    if GdipCreateFromHDC(hdc, &mut g).0 == 0 {
+        let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+        let _ = GdipSetTextRenderingHint(g, TextRenderingHintClearTypeGridFit);
+        fill_round(g, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, scale(6), t.input);
+        stroke_round(g, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, scale(6), t.border);
+        let idx = SendMessageW(hwnd, CB_GETCURSEL, WPARAM(0), LPARAM(0)).0;
+        let mut text = String::new();
+        if idx >= 0 {
+            let len = SendMessageW(hwnd, CB_GETLBTEXTLEN, WPARAM(idx as usize), LPARAM(0)).0;
+            if len > 0 {
+                let mut buf = vec![0u16; len as usize + 1];
+                let _ = SendMessageW(hwnd, CB_GETLBTEXT, WPARAM(idx as usize), LPARAM(buf.as_mut_ptr() as isize));
+                text = String::from_utf16_lossy(&buf[..len as usize]);
+            }
+        }
+        draw_text_vcenter(g, &text, rc.left + scale(10), rc.top, rc.right - rc.left - scale(36), rc.bottom - rc.top, 13.0, false, t.text);
+        let cx = rc.right - scale(16);
+        let cy = (rc.top + rc.bottom) / 2;
+        let mut pen = std::ptr::null_mut();
+        if GdipCreatePen1(t.muted, 1.6, UnitPixel, &mut pen).0 == 0 {
+            let _ = GdipDrawLineI(g, pen, cx - scale(4), cy - scale(2), cx, cy + scale(3));
+            let _ = GdipDrawLineI(g, pen, cx, cy + scale(3), cx + scale(4), cy - scale(2));
+            let _ = GdipDeletePen(pen);
+        }
+        let _ = GdipDeleteGraphics(g);
+    }
+    let _ = EndPaint(hwnd, &ps);
+    theme_combo_list(hwnd);
+}
+
+unsafe fn theme_combo_list(hwnd: HWND) {
+    let mut info = COMBOBOXINFO {
+        cbSize: std::mem::size_of::<COMBOBOXINFO>() as u32,
+        ..Default::default()
+    };
+    if GetComboBoxInfo(hwnd, &mut info).is_ok() && !info.hwndList.0.is_null() {
+        let name = if DARK.load(Ordering::SeqCst) {
+            wide("DarkMode_Explorer")
+        } else {
+            wide("")
+        };
+        let _ = SetWindowTheme(info.hwndList, PCWSTR(name.as_ptr()), PCWSTR::null());
+    }
+}
+
+unsafe fn apply_control_themes(panel: HWND) {
+    if panel.0.is_null() {
+        return;
+    }
+    let dark = DARK.load(Ordering::SeqCst);
+    let name = wide(if dark { "DarkMode_Explorer" } else { "" });
+    for id in [IDC_WORDS, IDC_REPL, IDC_HISTORY, IDC_MODE, IDC_MIC, IDC_LANG, IDC_PASTE, IDC_PACK] {
+        let ctl = GetDlgItem(panel, id).unwrap_or_default();
+        if !ctl.0.is_null() {
+            let _ = SetWindowTheme(ctl, PCWSTR(name.as_ptr()), PCWSTR::null());
+        }
+    }
+}
+
+unsafe fn sync_edit_scroll(hwnd: HWND) {
+    if hwnd.0.is_null() {
+        return;
+    }
+    let lines = SendMessageW(hwnd, EM_GETLINECOUNT, WPARAM(0), LPARAM(0)).0;
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let line_h = scale(18).max(1);
+    let visible = ((rc.bottom - rc.top) / line_h).max(1);
+    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+    let want = if lines > visible as isize {
+        style | WS_VSCROLL.0
+    } else {
+        style & !WS_VSCROLL.0
+    };
+    if want != style {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, want as isize);
+        let _ = SetWindowPos(
+            hwnd,
+            HWND::default(),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+        );
+    }
+    let name = wide(if DARK.load(Ordering::SeqCst) { "DarkMode_Explorer" } else { "" });
+    let _ = SetWindowTheme(hwnd, PCWSTR(name.as_ptr()), PCWSTR::null());
 }
 
 unsafe fn draw_text_center(g: *mut GpGraphics, text: &str, rc: RECT, size: f32, bold: bool, color: u32) {

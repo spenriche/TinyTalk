@@ -1,4 +1,21 @@
+<p align="center">
+  <img src="docs/icon.png" alt="TinyTalk" width="96" height="96">
+</p>
+
 # TinyTalk
+
+## Download
+
+**[Download TinyTalk-Setup.exe](https://github.com/spenriche/TinyTalk/releases/latest/download/TinyTalk-Setup.exe)**
+
+That link always serves the installer from the newest GitHub release.
+
+- Per-user install. No administrator rights.
+- Windows 10 or Windows 11, x64.
+- The first launch downloads the English TinyASR model (about 32 MiB) and Silero VAD (about 2 MiB) into `%APPDATA%\TinyTalk\models`. The installer does not include the model.
+- The installer is unsigned. If SmartScreen says Windows protected your PC, click **More info**, then **Run anyway**.
+
+![TinyTalk settings](docs/settings.png)
 
 Offline voice-to-text for Windows. Press a shortcut, speak, and the transcript is pasted into the focused app. Recognition uses [TinyASR](https://github.com/dkaraush/tinyasr) only. The UI is native Win32, so there is no WebView and no second speech engine.
 

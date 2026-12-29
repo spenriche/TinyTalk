@@ -136,6 +136,20 @@ fn main() {
     if args.iter().any(|a| a == "--preview-overlay") {
         ui::show_overlay("Listening");
         native::set_tray_state(hwnd, native::TRAY_REC);
+        std::thread::spawn(|| {
+            let lines = [
+                "Testing how the live text",
+                "Testing how the live text follows the words",
+                "Testing how the live text follows the words as the sentence keeps growing",
+                "Testing how the live text follows the words as the sentence keeps growing across the pill",
+            ];
+            std::thread::sleep(Duration::from_millis(900));
+            ui::note_speech();
+            for line in lines {
+                ui::request_overlay(Some(line));
+                std::thread::sleep(Duration::from_millis(700));
+            }
+        });
     }
 
     // Unload the model after the idle timeout so tray RAM stays low.
@@ -184,7 +198,11 @@ fn worker_loop(shared: Arc<Shared>, rx: mpsc::Receiver<Cmd>) {
                     for s in chunk {
                         sum += s * s;
                     }
-                    ui::set_level((sum / chunk.len() as f32).sqrt() * 4.0);
+                    let rms = (sum / chunk.len() as f32).sqrt();
+                    ui::set_level(rms * 4.0);
+                    if rms > 0.018 {
+                        ui::note_speech();
+                    }
                 }
             }
             if last_partial.elapsed() > Duration::from_millis(700) && pcm.len() > 8000 {
@@ -196,8 +214,12 @@ fn worker_loop(shared: Arc<Shared>, rx: mpsc::Receiver<Cmd>) {
                     let live = asr::Live::start(lang, pack.file, settings.threads);
                     // Partial pass is best-effort; the final text uses the full-context pass.
                     if let Ok(text) = asr::stream_partial(&live, &pcm, &settings.custom_words) {
-                        if settings.overlay {
-                            ui_overlay(&format!("Listening  {text}"));
+                        let text = text.trim();
+                        if !text.is_empty() {
+                            ui::note_speech();
+                            if settings.overlay {
+                                ui_overlay(text);
+                            }
                         }
                     }
                 }

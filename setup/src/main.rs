@@ -88,7 +88,7 @@ fn write_uninstall_key(dir: &PathBuf, setup: &PathBuf) -> Result<(), String> {
             return Err(format!("registry {}", status.0));
         }
         set_sz(key, "DisplayName", "TinyTalk");
-        set_sz(key, "DisplayVersion", "0.1.0");
+        set_sz(key, "DisplayVersion", "0.2.0");
         set_sz(key, "Publisher", "TinyTalk");
         set_sz(key, "InstallLocation", &dir.to_string_lossy());
         set_sz(key, "UninstallString", &format!("\"{}\" /uninstall", setup.display()));

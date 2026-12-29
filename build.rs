@@ -15,10 +15,11 @@ fn main() {
     std::fs::write(
         &rc,
         format!(
-            "1 ICON \"{}\"\n2 ICON \"{}\"\n3 ICON \"{}\"\n",
+            "1 ICON \"{}\"\n2 ICON \"{}\"\n3 ICON \"{}\"\n{}",
             icon("icon.ico"),
             icon("icon-rec.ico"),
-            icon("icon-busy.ico")
+            icon("icon-busy.ico"),
+            version_info("TinyTalk", "tinytalk.exe")
         ),
     )
     .unwrap();
@@ -31,6 +32,17 @@ fn main() {
         panic!("rc.exe failed");
     }
     println!("cargo:rustc-link-arg-bins={}", res.display());
+}
+
+fn version_info(product: &str, file: &str) -> String {
+    let version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.2.0".into());
+    let mut parts = version.split('.').map(|p| p.parse::<u16>().unwrap_or(0));
+    let major = parts.next().unwrap_or(0);
+    let minor = parts.next().unwrap_or(0);
+    let patch = parts.next().unwrap_or(0);
+    format!(
+        "1 VERSIONINFO\nFILEVERSION {major},{minor},{patch},0\nPRODUCTVERSION {major},{minor},{patch},0\nFILEOS 0x40004\nFILETYPE 0x1\n{{\nBLOCK \"StringFileInfo\"\n{{\nBLOCK \"040904b0\"\n{{\nVALUE \"FileDescription\", \"{product}\"\nVALUE \"FileVersion\", \"{version}\"\nVALUE \"InternalName\", \"{file}\"\nVALUE \"OriginalFilename\", \"{file}\"\nVALUE \"ProductName\", \"{product}\"\nVALUE \"ProductVersion\", \"{version}\"\n}}\n}}\nBLOCK \"VarFileInfo\"\n{{\nVALUE \"Translation\", 0x409, 1200\n}}\n}}\n"
+    )
 }
 
 fn find_rc() -> PathBuf {

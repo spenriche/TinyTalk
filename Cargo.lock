@@ -763,7 +763,7 @@ source = "git+https://github.com/dkaraush/tinyasr?rev=c2e03f26442ab2e4b9e14c3919
 
 [[package]]
 name = "tinytalk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "flate2",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "tinytalk-setup"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "windows 0.58.0",
 ]
