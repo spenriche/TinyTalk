@@ -19,6 +19,11 @@ pub const WM_TRAY: u32 = WM_APP + 1;
 pub const WM_UI: u32 = WM_APP + 2;
 pub const WM_KEYEV: u32 = WM_APP + 3;
 pub const WM_CMDMSG: u32 = WM_APP + 4;
+pub const WM_TRAYSTATE: u32 = WM_APP + 5;
+
+pub const TRAY_IDLE: usize = 0;
+pub const TRAY_REC: usize = 1;
+pub const TRAY_BUSY: usize = 2;
 
 pub const KEY_DOWN: usize = 1;
 pub const KEY_UP: usize = 2;
@@ -175,49 +180,66 @@ pub fn wide(s: &str) -> Vec<u16> {
 }
 
 pub fn load_icon() -> HICON {
+    load_icon_id(1, 32)
+}
+
+pub fn load_icon_id(id: u16, size: i32) -> HICON {
     unsafe {
-        // 32x32 32-bit icon built in memory so the tray icon does not depend on an .ico parser.
-        let w = 32i32;
-        let h = 32i32;
-        let mut xor = vec![0u8; (w * h * 4) as usize];
-        for y in 0..h {
-            for x in 0..w {
-                let dx = x as f32 - 15.5;
-                let dy = y as f32 - 15.5;
-                let rx = (dx.abs() - 9.0).max(0.0);
-                let ry = (dy.abs() - 9.0).max(0.0);
-                let bg = rx * rx + ry * ry <= 16.0;
-                let head = dx * dx + (dy + 1.0) * (dy + 1.0) <= 18.0 && dy <= 2.0;
-                let stand = dx.abs() <= 1.2 && (4.0..=8.0).contains(&dy);
-                let base = dx.abs() <= 5.0 && (8.0..=9.5).contains(&dy);
-                let i = ((y * w + x) * 4) as usize;
-                if !bg {
-                    continue;
-                }
-                if head || stand || base {
-                    xor[i] = 245;
-                    xor[i + 1] = 245;
-                    xor[i + 2] = 245;
-                    xor[i + 3] = 255;
-                } else {
-                    xor[i] = 168;
-                    xor[i + 1] = 92;
-                    xor[i + 2] = 36;
-                    xor[i + 3] = 255;
-                }
-            }
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        let handle = LoadImageW(
+            hinst,
+            PCWSTR(id as usize as *const u16),
+            IMAGE_ICON,
+            size,
+            size,
+            LR_DEFAULTCOLOR,
+        );
+        match handle {
+            Ok(h) if !h.0.is_null() => HICON(h.0),
+            _ => LoadIconW(HINSTANCE::default(), IDI_APPLICATION).unwrap_or_default(),
         }
-        let and_mask = vec![0u8; (w * h / 8) as usize];
-        CreateIcon(
-            HINSTANCE::default(),
-            w,
-            h,
-            1,
-            32,
-            and_mask.as_ptr(),
-            xor.as_ptr(),
-        )
-        .unwrap_or_else(|_| LoadIconW(HINSTANCE::default(), IDI_APPLICATION).unwrap_or_default())
+    }
+}
+
+pub fn tray_icon(state: usize) -> HICON {
+    let id = match state {
+        TRAY_REC => 2,
+        TRAY_BUSY => 3,
+        _ => 1,
+    };
+    let size = unsafe { GetSystemMetrics(SM_CXSMICON) }.max(16);
+    load_icon_id(id, size)
+}
+
+pub fn set_tray_state(hwnd: HWND, state: usize) {
+    unsafe {
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_TIP,
+            hIcon: tray_icon(state),
+            ..Default::default()
+        };
+        let tip = wide(match state {
+            TRAY_REC => "TinyTalk — recording",
+            TRAY_BUSY => "TinyTalk — transcribing",
+            _ => "TinyTalk",
+        });
+        for (i, c) in tip.iter().take(nid.szTip.len()).enumerate() {
+            nid.szTip[i] = *c;
+        }
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
+
+pub fn request_tray(state: usize) {
+    let hwnd = find_main();
+    if hwnd.0.is_null() {
+        return;
+    }
+    unsafe {
+        let _ = PostMessageW(hwnd, WM_TRAYSTATE, WPARAM(state), LPARAM(0));
     }
 }
 
@@ -230,7 +252,7 @@ pub fn register_class(name: PCWSTR, proc: WNDPROC) {
             lpszClassName: name,
             hCursor: LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default(),
             hbrBackground: HBRUSH((COLOR_WINDOW.0 + 1) as *mut _),
-            hIcon: load_icon(),
+            hIcon: load_icon_id(1, 32),
             ..Default::default()
         };
         let _ = RegisterClassW(&wc);
@@ -268,7 +290,7 @@ pub fn add_tray(hwnd: HWND) {
             uID: 1,
             uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
             uCallbackMessage: WM_TRAY,
-            hIcon: load_icon(),
+            hIcon: tray_icon(TRAY_IDLE),
             ..Default::default()
         };
         let tip = wide("TinyTalk");

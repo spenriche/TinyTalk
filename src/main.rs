@@ -133,6 +133,10 @@ fn main() {
     if args.iter().any(|a| a == "--toggle") {
         let _ = tx.send(Cmd::Toggle);
     }
+    if args.iter().any(|a| a == "--preview-overlay") {
+        ui::show_overlay("Listening");
+        native::set_tray_state(hwnd, native::TRAY_REC);
+    }
 
     // Unload the model after the idle timeout so tray RAM stays low.
     let idle = shared.clone();
@@ -173,6 +177,15 @@ fn worker_loop(shared: Arc<Shared>, rx: mpsc::Receiver<Cmd>) {
             while let Ok(chunk) = cap.rx.try_recv() {
                 let mono = audio::resample_to_16k(&chunk, cap.sample_rate);
                 pcm.extend_from_slice(&mono);
+            }
+            if let Some(chunk) = pcm.get(pcm.len().saturating_sub(800)..) {
+                if !chunk.is_empty() {
+                    let mut sum = 0.0f32;
+                    for s in chunk {
+                        sum += s * s;
+                    }
+                    ui::set_level((sum / chunk.len() as f32).sqrt() * 4.0);
+                }
             }
             if last_partial.elapsed() > Duration::from_millis(700) && pcm.len() > 8000 {
                 last_partial = Instant::now();
@@ -253,6 +266,7 @@ fn worker_loop(shared: Arc<Shared>, rx: mpsc::Receiver<Cmd>) {
                     shared.recording.store(false, Ordering::SeqCst);
                     toggle_latched = false;
                     ui::request_overlay(None);
+                    native::request_tray(native::TRAY_IDLE);
                     log::write("cancel");
                 }
             }
@@ -333,11 +347,13 @@ fn start_recording(shared: &Shared, capture: &mut Option<audio::Capture>, pcm: &
             if settings.overlay {
                 ui_overlay("Listening");
             }
+            native::request_tray(native::TRAY_REC);
             log::write("record start");
         }
         Err(e) => {
             log::write(&format!("mic failed: {e}"));
             ui_status(&format!("Microphone: {e}"));
+            native::request_tray(native::TRAY_IDLE);
             if settings.overlay {
                 ui_overlay("No microphone");
                 std::thread::spawn(|| {
@@ -363,6 +379,7 @@ fn finish_recording(shared: &Shared, capture: &mut Option<audio::Capture>, pcm: 
     if settings.overlay {
         ui_overlay("Transcribing");
     }
+    native::request_tray(native::TRAY_BUSY);
     shared.busy.store(true, Ordering::SeqCst);
     let audio = std::mem::take(pcm);
     let pack = models::pack_for_language(&settings.language).unwrap_or(&models::PACKS[0]);
@@ -373,6 +390,7 @@ fn finish_recording(shared: &Shared, capture: &mut Option<audio::Capture>, pcm: 
     let result = asr::transcribe_pcm(&audio, &lang, pack.file, settings.threads, &settings.custom_words);
     shared.busy.store(false, Ordering::SeqCst);
     ui::request_overlay(None);
+    native::request_tray(native::TRAY_IDLE);
     match result {
         Ok(raw) => {
             let text = textproc::apply(&raw, &settings.custom_words, &settings.replacements, settings.filler_removal, settings.append_space);
@@ -463,6 +481,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam
             } else if wparam.0 == 2 {
                 ui::hide_overlay();
             }
+            LRESULT(0)
+        }
+        native::WM_TRAYSTATE => {
+            native::set_tray_state(hwnd, wparam.0);
             LRESULT(0)
         }
         native::WM_KEYEV => {
