@@ -19,7 +19,7 @@ That link always serves the installer from the newest GitHub release.
 
 Offline voice-to-text for Windows. Press a shortcut, speak, and the transcript is pasted into the focused app. Recognition uses [TinyASR](https://github.com/dkaraush/tinyasr) only. The UI is native Win32, so there is no WebView and no second speech engine.
 
-TinyTalk covers the same dictation loop as [Handy](https://github.com/cjpais/handy): global shortcut, push-to-talk or toggle, microphone choice, a small overlay, paste or type, tray, start at login, optional sound cues, history, language selection, custom words, replacements, and model download. It skips Handy pieces that need a large model stack or a cloud LLM: Whisper/Parakeet, GPU backends, and LLM post-processing.
+TinyTalk covers: global shortcut, push-to-talk or toggle, microphone choice, a small overlay, paste or type, tray, start at login, optional sound cues, history, language selection, custom words, replacements, and model download. It skips Handy pieces that need a large model stack or a cloud LLM: Whisper/Parakeet, GPU backends, and LLM post-processing.
 
 The settings window follows the Windows app theme and groups the options into General, Input, Output, Vocabulary, Model, and History. The tray icon switches between idle, recording, and transcribing. Settings and history stay in `%APPDATA%\TinyTalk`.
 
